@@ -94,7 +94,7 @@ public class AutoRynek implements ClientModInitializer {
         pending = null;
         reopen = false;
         if (m == Mode.BUY) config.rules.forEach(r -> r.done = 0);
-        say("Tryb: " + m + " (wersja 7)");
+        say("Tryb: " + m + " (wersja 8)");
         return 1;
     }
 
@@ -226,7 +226,7 @@ public class AutoRynek implements ClientModInitializer {
         if (handler == mc.player.playerScreenHandler) return;
         for (int i = 0; i < handler.slots.size() - 36; i++) {
             ItemStack button = handler.getSlot(i).getStack();
-            if (!named(button, "potwierd") && !(!button.isEmpty() && hasLore(mc, button, "aby kupi"))) continue;
+            if (!button.isOf(net.minecraft.item.Items.PAPER) || !named(button, "potwierd")) continue;
             Pending p = pending;
             pending = null;
             reopen = true;
