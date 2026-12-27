@@ -54,7 +54,8 @@ public class AutoRynek implements ClientModInitializer {
         ClientTickEvents.END_CLIENT_TICK.register(this::tick);
         net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents.GAME.register((msg, overlay) -> {
             String t = config.cooldownText.toLowerCase(Locale.ROOT);
-            if (!t.isEmpty() && msg.getString().toLowerCase(Locale.ROOT).contains(t)) {
+            String text = msg.getString().toLowerCase(Locale.ROOT);
+            if (text.contains("zbyt szybko od") || (!t.isEmpty() && text.contains(t))) {
                 next = System.currentTimeMillis() + 5000; // serwer kaze czekac
             }
         });
@@ -92,7 +93,7 @@ public class AutoRynek implements ClientModInitializer {
         pending = null;
         reopen = false;
         if (m == Mode.BUY) config.rules.forEach(r -> r.done = 0);
-        say("Tryb: " + m);
+        say("Tryb: " + m + " (wersja 6)");
         return 1;
     }
 
@@ -174,12 +175,13 @@ public class AutoRynek implements ClientModInitializer {
         }
 
         int ok = button(handler, 0, size, "potwierd");
-        if (ok >= 0 && hasLore(mc, handler.getSlot(ok).getStack(), "aby kupi")) {
+        if (ok >= 0) {
             if (pending != null) confirm(mc, handler, size, ok);
+            else say("Widze potwierdzenie (slot " + ok + "), ale to nie ja kliknalem przedmiot");
             return;
         }
         if (pending != null) {
-            if (now - pending.at() < 3000) return; // czekaj na okno potwierdzenia
+            if (now - pending.at() < 6000) return; // czekaj na okno potwierdzenia
             pending = null;
         }
 
@@ -209,6 +211,7 @@ public class AutoRynek implements ClientModInitializer {
                 if (now - recent.getOrDefault(offer, 0L) < 5000) continue;
                 recent.put(offer, now);
                 pending = new Pending(rule, stack.copy(), price, now);
+                say("Klikam " + rule.name + " za " + Math.round(price));
                 click(mc, handler.syncId, i);
                 return;
             }
