@@ -51,6 +51,7 @@ public class AutoRynek implements ClientModInitializer {
                     mc.getWindow().getHandle(), org.lwjgl.glfw.GLFW.GLFW_KEY_END)) setMode(Mode.OFF);
         });
         net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback.EVENT.register((g, t) -> hud(g));
+        ClientTickEvents.END_CLIENT_TICK.register(this::autoConfirm);
         ClientTickEvents.END_CLIENT_TICK.register(this::tick);
         net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents.GAME.register((msg, overlay) -> {
             String t = config.cooldownText.toLowerCase(Locale.ROOT);
@@ -93,7 +94,7 @@ public class AutoRynek implements ClientModInitializer {
         pending = null;
         reopen = false;
         if (m == Mode.BUY) config.rules.forEach(r -> r.done = 0);
-        say("Tryb: " + m + " (wersja 6)");
+        say("Tryb: " + m + " (wersja 7)");
         return 1;
     }
 
@@ -174,12 +175,7 @@ public class AutoRynek implements ClientModInitializer {
             return;
         }
 
-        int ok = button(handler, 0, size, "potwierd");
-        if (ok >= 0) {
-            if (pending != null) confirm(mc, handler, size, ok);
-            else say("Widze potwierdzenie (slot " + ok + "), ale to nie ja kliknalem przedmiot");
-            return;
-        }
+        if (button(handler, 0, size, "potwierd") >= 0) return; // obsluguje to autoConfirm
         if (pending != null) {
             if (now - pending.at() < 6000) return; // czekaj na okno potwierdzenia
             pending = null;
@@ -223,28 +219,34 @@ public class AutoRynek implements ClientModInitializer {
         else mc.player.closeHandledScreen();
     }
 
-    private void confirm(MinecraftClient mc, net.minecraft.screen.GenericContainerScreenHandler handler, int size, int ok) {
-        Pending p = pending;
-        pending = null;
-        reopen = true;
-        next = System.currentTimeMillis() + 600;
-        double shown = price(mc, handler.getSlot(ok).getStack());
-        boolean sameItem = false;
-        for (int i = 0; i < size; i++) {
-            if (handler.getSlot(i).getStack().getItem() == p.stack().getItem()) sameItem = true;
-        }
-        if (!sameItem || shown <= 0 || shown > p.price() * 1.001) {
-            say("Inna cena lub przedmiot, nie potwierdzam");
+    // co tick: klika "Potwierdz" natychmiast, niezaleznie od opoznien i cooldownu
+    private void autoConfirm(MinecraftClient mc) {
+        if (mode != Mode.BUY || pending == null || mc.player == null) return;
+        var handler = mc.player.currentScreenHandler;
+        if (handler == mc.player.playerScreenHandler) return;
+        for (int i = 0; i < handler.slots.size() - 36; i++) {
+            ItemStack button = handler.getSlot(i).getStack();
+            if (!named(button, "potwierd") && !(!button.isEmpty() && hasLore(mc, button, "aby kupi"))) continue;
+            Pending p = pending;
+            pending = null;
+            reopen = true;
+            next = System.currentTimeMillis() + 600;
+            double shown = price(mc, button);
+            if (shown > p.price() * 1.001) {
+                say("Cena wzrosla, nie potwierdzam");
+                return;
+            }
+            click(mc, handler.syncId, i);
+            int count = p.stack().getCount();
+            double cost = shown > 0 ? shown : p.price();
+            bought++;
+            spent += cost;
+            p.rule().done += count;
+            history.add(0, java.time.LocalTime.now().withNano(0) + "  " + p.rule().name + " x" + count + "  " + Math.round(cost));
+            say("Potwierdzam " + p.rule().name + " za " + Math.round(cost));
+            webhook("Zakup: " + p.rule().name + " x" + count + " za " + Math.round(cost));
             return;
         }
-        click(mc, handler.syncId, ok);
-        int count = p.stack().getCount();
-        bought++;
-        spent += shown;
-        p.rule().done += count;
-        history.add(0, java.time.LocalTime.now().withNano(0) + "  " + p.rule().name + " x" + count + "  " + Math.round(shown));
-        say("Potwierdzam " + p.rule().name + " x" + count + " za " + Math.round(shown));
-        webhook("Zakup: " + p.rule().name + " x" + count + " za " + Math.round(shown));
     }
 
     // szuka przycisku po nazwie w dolnym rzedzie okna rynku
