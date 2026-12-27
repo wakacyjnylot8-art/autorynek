@@ -1,13 +1,18 @@
-AutoRynek 1.0.2 - zmiany
+AutoRynek 1.0.3 - poprawiony przebieg potwierdzania zakupu
 
-- Automatyczne potwierdzanie wybiera wyłącznie papier po prawej stronie okna kontenera.
-- Po kliknięciu papieru bot nie klika go ponownie.
-- Statystyki i webhook są aktualizowane dopiero po zniknięciu/zmianie okna potwierdzenia, co jest sygnałem odpowiedzi serwera.
-- Jeśli serwer nie odpowie w ciągu 10 sekund, kupowanie zostaje zatrzymane, aby uniknąć podwójnego zakupu.
+Zmiany:
+- Po znalezieniu oferty zgodnej z filtrem bot klika jej slot i czeka na GUI potwierdzenia.
+- W oknie potwierdzenia szuka papieru po prawej stronie.
+- Jeżeli okno nadal pozostaje otwarte, ponawia klikniecie papieru co 350 ms.
+- Nie rozpoczyna kolejnego skanowania/zakupu, dopoki okno potwierdzenia nie zniknie.
+- Za zakonczenie zakupu uznaje dopiero znikniecie/zastapienie okna potwierdzenia.
+- Po zamknieciu okna wraca do rynku i rozpoczyna skanowanie od nowa.
+- Po 10 sekundach bez zamkniecia okna zatrzymuje kupowanie, aby nie ryzykowac dalszych klikniec.
 
 Budowanie:
-1. Otwórz folder projektu w IntelliJ IDEA z pluginem Fabric Loom albo użyj Gradle 8.x.
+1. Otworz folder projektu w IntelliJ IDEA z pluginem Fabric Loom albo uzyj Gradle.
 2. Uruchom: gradle build
 3. JAR znajdziesz w build/libs/.
 
-Uwaga: w tym środowisku nie ma zainstalowanego Gradle ani wrappera, dlatego nie mogłem skompilować ani przetestować JAR-a.
+Wymagania projektu: Minecraft 1.21.4, Java 21, Fabric.
+Uwaga: plik jest projektem zrodlowym; nie zostal skompilowany ani przetestowany na serwerze w tym srodowisku.

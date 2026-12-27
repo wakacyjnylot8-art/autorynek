@@ -36,6 +36,7 @@ public class AutoRynek implements ClientModInitializer {
     private boolean confirming;
     private int confirmSyncId = -1;
     private long confirmAt;
+    private long confirmLastClickAt;
     private long confirmMissingSince;
     private boolean reopen;
     private long lastRefresh;
@@ -99,10 +100,11 @@ public class AutoRynek implements ClientModInitializer {
         confirming = false;
         confirmSyncId = -1;
         confirmAt = 0;
+        confirmLastClickAt = 0;
         confirmMissingSince = 0;
         reopen = false;
         if (m == Mode.BUY) config.rules.forEach(r -> r.done = 0);
-        say("Tryb: " + m + " (wersja 8)");
+        say("Tryb: " + m + " (wersja 1.0.3)");
         return 1;
     }
 
@@ -184,7 +186,7 @@ public class AutoRynek implements ClientModInitializer {
         }
 
         if (pending != null && confirming) return; // czekaj na odpowiedz serwera po kliknieciu
-        if (findConfirmPaper(handler, size) >= 0) return; // okno potwierdzenia obsluguje autoConfirm
+        if (findConfirmPaper(handler, size, false) >= 0) return; // okno potwierdzenia obsluguje autoConfirm
         if (pending != null) {
             if (now - pending.at() < 6000) return; // czekaj na okno potwierdzenia
             pending = null;
@@ -228,35 +230,50 @@ public class AutoRynek implements ClientModInitializer {
         else mc.player.closeHandledScreen();
     }
 
-    // Potwierdza wylacznie papier po prawej stronie okna, a potem czeka na reakcje serwera.
+    // Klikaj papier po prawej stronie okna potwierdzenia ponownie,
+    // dopoki serwer nie zamknie/nie zmieni GUI.
     private void autoConfirm(MinecraftClient mc) {
         if (mode != Mode.BUY || pending == null || mc.player == null) return;
 
+        long now = System.currentTimeMillis();
+        boolean confirmationScreen = isConfirmationScreen(mc);
         var handler = mc.player.currentScreenHandler;
         int containerSlots = Math.max(0, handler.slots.size() - 36);
-        int paperSlot = findConfirmPaper(handler, containerSlots);
+        int paperSlot = confirmationScreen ? findConfirmPaper(handler, containerSlots, true)
+                : findConfirmPaper(handler, containerSlots, false);
 
         if (confirming) {
-            // Serwer zamknal/zmienil okno potwierdzenia po otrzymaniu klikniecia.
-            boolean sameHandler = handler.syncId == confirmSyncId;
-            if (!sameHandler || paperSlot < 0) {
-                long now = System.currentTimeMillis();
+            // Sukces rozpoznajemy dopiero wtedy, gdy samo okno potwierdzenia zniknie
+            // lub zostanie zastapione innym GUI. Sam brak papieru nie wystarcza.
+            boolean sameConfirmation = confirmationScreen && handler.syncId == confirmSyncId;
+            if (!sameConfirmation) {
                 if (confirmMissingSince == 0) confirmMissingSince = now;
-                // Daj serwerowi chwile na aktualizacje GUI; nie zaliczaj zakupu od razu po lokalnym kliknieciu.
-                if (now - confirmMissingSince >= 700) completePurchase(mc);
+                if (now - confirmMissingSince >= 500) completePurchase(mc);
                 return;
             }
-            if (System.currentTimeMillis() - confirmAt > 10000) {
-                say("Brak odpowiedzi serwera po potwierdzeniu — zatrzymuję kupowanie, sprawdź stan konta");
+
+            confirmMissingSince = 0;
+            if (paperSlot >= 0 && now - confirmLastClickAt >= 350) {
+                // Serwer nadal pokazuje okno — ponawiamy klikniecie papieru.
+                click(mc, handler.syncId, paperSlot);
+                confirmLastClickAt = now;
+            }
+
+            if (now - confirmAt > 10000) {
+                say("Okno potwierdzenia nadal jest otwarte po 10 s — zatrzymuję kupowanie");
                 pending = null;
                 confirming = false;
                 confirmSyncId = -1;
+                confirmAt = 0;
+                confirmLastClickAt = 0;
+                confirmMissingSince = 0;
                 setMode(Mode.OFF);
             }
-            return; // nigdy nie klikaj drugi raz tego samego papieru
+            return;
         }
 
-        if (paperSlot < 0) return;
+        // Oczekujemy na okno potwierdzenia po kliknieciu znalezionego przedmiotu.
+        if (!confirmationScreen || paperSlot < 0) return;
 
         Pending p = pending;
         double shown = price(mc, handler.getSlot(paperSlot).getStack());
@@ -266,29 +283,43 @@ public class AutoRynek implements ClientModInitializer {
             return;
         }
 
-        click(mc, handler.syncId, paperSlot);
         confirming = true;
         confirmSyncId = handler.syncId;
-        confirmAt = System.currentTimeMillis();
+        confirmAt = now;
+        confirmLastClickAt = now;
         confirmMissingSince = 0;
-        say("Wysłano potwierdzenie zakupu — czekam na serwer");
+        click(mc, handler.syncId, paperSlot);
+        say("Klikam papier potwierdzenia — ponawiam do zamknięcia GUI");
     }
 
-    private int findConfirmPaper(net.minecraft.screen.ScreenHandler handler, int containerSlots) {
-        String title = "";
-        MinecraftClient mc = MinecraftClient.getInstance();
-        if (mc.currentScreen != null) title = mc.currentScreen.getTitle().getString().toLowerCase(Locale.ROOT);
+    private boolean isConfirmationScreen(MinecraftClient mc) {
+        if (!(mc.currentScreen instanceof GenericContainerScreen screen)) return false;
+        String title = screen.getTitle().getString().toLowerCase(Locale.ROOT);
         String wanted = config.confirmTitle == null ? "potwierd" : config.confirmTitle.toLowerCase(Locale.ROOT);
-        boolean confirmationWindow = !wanted.isBlank() && title.contains(wanted);
+        if (!wanted.isBlank() && title.contains(wanted)) return true;
 
+        // Niektore serwery maja neutralny tytul GUI; wtedy rozpoznaj okno po papierze.
+        var handler = screen.getScreenHandler();
+        int containerSlots = handler.getRows() * 9;
+        for (int i = 0; i < containerSlots; i++) {
+            var slot = handler.getSlot(i);
+            ItemStack stack = slot.getStack();
+            if (slot.x >= 88 && stack.isOf(net.minecraft.item.Items.PAPER)
+                    && (named(stack, "potwierd") || (!wanted.isBlank() && named(stack, wanted)))) return true;
+        }
+        return false;
+    }
+
+    private int findConfirmPaper(net.minecraft.screen.ScreenHandler handler, int containerSlots,
+                                 boolean acceptAnyRightPaper) {
+        String wanted = config.confirmTitle == null ? "potwierd" : config.confirmTitle.toLowerCase(Locale.ROOT);
         for (int i = 0; i < containerSlots; i++) {
             var slot = handler.getSlot(i);
             ItemStack stack = slot.getStack();
             if (!stack.isOf(net.minecraft.item.Items.PAPER)) continue;
-            // W standardowym oknie kontenera środek GUI wypada przy x=88.
-            // Wymagamy prawej strony, aby nie kliknąć podobnego papieru po lewej.
+            // Slot musi byc po prawej stronie okna kontenera.
             if (slot.x < 88) continue;
-            if (named(stack, wanted) || (confirmationWindow && named(stack, "potwierd"))) return i;
+            if (acceptAnyRightPaper || named(stack, wanted) || named(stack, "potwierd")) return i;
         }
         return -1;
     }
@@ -308,6 +339,7 @@ public class AutoRynek implements ClientModInitializer {
         confirming = false;
         confirmSyncId = -1;
         confirmAt = 0;
+        confirmLastClickAt = 0;
         confirmMissingSince = 0;
         reopen = true;
         next = System.currentTimeMillis() + 600;
