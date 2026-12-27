@@ -30,6 +30,8 @@ public class AutoRynek implements ClientModInitializer {
     private long started;
     private long next;
     private int sellSlot = -1;
+    private int page = 1;
+    private final java.util.Map<String, Long> recent = new java.util.HashMap<>();
 
     @Override
     public void onInitializeClient() {
@@ -39,12 +41,21 @@ public class AutoRynek implements ClientModInitializer {
                         org.lwjgl.glfw.GLFW.GLFW_KEY_RIGHT_SHIFT, "AutoRynek"));
         ClientTickEvents.END_CLIENT_TICK.register(mc -> {
             while (key.wasPressed()) mc.setScreen(new RynekScreen(this));
+            // END zatrzymuje bota takze w otwartym oknie rynku
+            if (mode != Mode.OFF && net.minecraft.client.util.InputUtil.isKeyPressed(
+                    mc.getWindow().getHandle(), org.lwjgl.glfw.GLFW.GLFW_KEY_END)) setMode(Mode.OFF);
         });
         net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback.EVENT.register((g, t) -> hud(g));
         ClientTickEvents.END_CLIENT_TICK.register(this::tick);
+        net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents.GAME.register((msg, overlay) -> {
+            String t = config.cooldownText.toLowerCase(Locale.ROOT);
+            if (!t.isEmpty() && msg.getString().toLowerCase(Locale.ROOT).contains(t)) {
+                next = System.currentTimeMillis() + 5000; // serwer kaze czekac
+            }
+        });
         ClientPlayConnectionEvents.DISCONNECT.register((h, c) -> mode = Mode.OFF);
 
-        ClientCommandRegistrationCallback.EVENT.register((d, access) -> d.register(literal("rynek")
+        ClientCommandRegistrationCallback.EVENT.register((d, access) -> d.register(literal("ar")
             .then(literal("start").executes(c -> setMode(Mode.BUY)))
             .then(literal("sprzedaj").executes(c -> setMode(Mode.SELL)))
             .then(literal("stop").executes(c -> setMode(Mode.OFF)))
@@ -72,6 +83,8 @@ public class AutoRynek implements ClientModInitializer {
         mode = m;
         next = System.currentTimeMillis() + 500;
         sellSlot = -1;
+        page = 1;
+        if (m == Mode.BUY) config.rules.forEach(r -> r.done = 0);
         say("Tryb: " + m);
         return 1;
     }
@@ -144,24 +157,53 @@ public class AutoRynek implements ClientModInitializer {
             return;
         }
         // nigdy nie klikaj w zwyklych skrzyniach
-        if (!title.contains(config.marketTitle.toLowerCase(Locale.ROOT))) return;
+        boolean market = title.contains(config.marketTitle.toLowerCase(Locale.ROOT))
+                || (size == 54 && (named(handler.getSlot(53).getStack(), "następna strona")
+                || named(handler.getSlot(8).getStack(), "twoje przedmioty")
+                || named(handler.getSlot(17).getStack(), "sortowanie")));
+        if (!market) return;
 
-        // ostatni rzad to przyciski
-        for (int i = 0; i < size - 9; i++) {
+        // na drugiej stronie tylko wroc na pierwsza
+        int back = button(handler, size, "poprzednia");
+        if (back >= 0) {
+            click(mc, handler.syncId, back);
+            return;
+        }
+
+        // przedmioty: 4 gorne rzedy, kolumny 1-7
+        for (int i = 0; i < Math.min(36, size); i++) {
+            if (i % 9 >= 7) continue;
             ItemStack stack = handler.getSlot(i).getStack();
             Config.Rule rule = find(stack);
-            if (rule == null || !rule.buy) continue;
+            if (rule == null || !rule.buy || !hasLore(mc, stack, rule.lore)) continue;
+            if (isBanned(mc, stack, rule.banned)) continue;
+            if (rule.limit > 0 && rule.done + stack.getCount() > rule.limit) continue;
             double price = price(mc, stack);
             if (price > 0 && price / stack.getCount() <= rule.maxUnitPrice) {
+                String offer = rule.name + "|" + stack.getCount() + "|" + price;
+                if (System.currentTimeMillis() - recent.getOrDefault(offer, 0L) < 5000) continue;
+                recent.put(offer, System.currentTimeMillis());
+                rule.done += stack.getCount();
                 say("Kupuje " + rule.name + " x" + stack.getCount() + " za " + price);
                 click(mc, handler.syncId, i);
                 bought++;
                 spent += price;
+                webhook("Proba kupna: " + rule.name + " x" + stack.getCount() + " za " + Math.round(price));
                 history.add(0, java.time.LocalTime.now().withNano(0) + "  " + rule.name + " x" + stack.getCount() + "  " + Math.round(price));
                 return;
             }
         }
-        if (config.refreshSlot >= 0 && config.refreshSlot < size) click(mc, handler.syncId, config.refreshSlot);
+        int forward = button(handler, size, "następna");
+        if (forward >= 0) click(mc, handler.syncId, forward);
+        else mc.player.closeHandledScreen(); // jedna strona: otworz rynek od nowa
+    }
+
+    // szuka przycisku po nazwie w dolnym rzedzie okna rynku
+    private static int button(net.minecraft.screen.GenericContainerScreenHandler handler, int size, String text) {
+        for (int i = size - 9; i < size; i++) {
+            if (named(handler.getSlot(i).getStack(), text)) return i;
+        }
+        return -1;
     }
 
     // jeden krok wybiera slot, nastepny wystawia (serwer musi dostac zmiane slotu)
@@ -185,6 +227,71 @@ public class AutoRynek implements ClientModInitializer {
             }
         }
         setMode(Mode.OFF);
+    }
+
+    private boolean hasLore(MinecraftClient mc, ItemStack stack, String wanted) {
+        if (wanted == null || wanted.isBlank()) return true;
+        String w = wanted.toLowerCase(Locale.ROOT);
+        return stack.getTooltip(Item.TooltipContext.create(mc.world), mc.player, TooltipType.BASIC).stream()
+                .anyMatch(l -> l.getString().toLowerCase(Locale.ROOT).contains(w));
+    }
+
+    private boolean isBanned(MinecraftClient mc, ItemStack stack, String list) {
+        if (list == null) return false;
+        for (String word : list.split(",")) {
+            if (!word.isBlank() && hasLore(mc, stack, word.trim())) return true;
+        }
+        return false;
+    }
+
+    void resetStats() {
+        bought = 0;
+        spent = 0;
+        history.clear();
+        recent.clear();
+        config.rules.forEach(r -> r.done = 0);
+    }
+
+    // kod zawiera tylko liste przedmiotow (bez webhooka)
+    void exportRules() {
+        String json = new com.google.gson.Gson().toJson(config.rules);
+        MinecraftClient.getInstance().keyboard.setClipboard(java.util.Base64.getEncoder()
+                .encodeToString(json.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        say("Skopiowano kod");
+    }
+
+    void importRules() {
+        try {
+            String code = MinecraftClient.getInstance().keyboard.getClipboard().trim();
+            String json = new String(java.util.Base64.getDecoder().decode(code), java.nio.charset.StandardCharsets.UTF_8);
+            Config.Rule[] rules = new com.google.gson.Gson().fromJson(json, Config.Rule[].class);
+            if (rules == null || java.util.Arrays.stream(rules).anyMatch(r -> r == null || r.name == null)) {
+                throw new IllegalArgumentException();
+            }
+            config.rules = new java.util.ArrayList<>(java.util.List.of(rules));
+            config.save();
+            say("Wczytano przedmiotow: " + rules.length);
+        } catch (RuntimeException e) {
+            say("Zly kod w schowku");
+        }
+    }
+
+    private void webhook(String text) {
+        if (!config.webhook.startsWith("https://discord.com/api/webhooks/")) return;
+        try {
+            var request = java.net.http.HttpRequest.newBuilder(java.net.URI.create(config.webhook.trim()))
+                    .header("Content-Type", "application/json")
+                    .POST(java.net.http.HttpRequest.BodyPublishers.ofString(
+                            new com.google.gson.Gson().toJson(java.util.Map.of("content", text))))
+                    .build();
+            java.net.http.HttpClient.newHttpClient().sendAsync(request, java.net.http.HttpResponse.BodyHandlers.discarding());
+        } catch (IllegalArgumentException e) {
+            say("Zly adres webhooka");
+        }
+    }
+
+    private static boolean named(ItemStack stack, String text) {
+        return !stack.isEmpty() && stack.getName().getString().toLowerCase(Locale.ROOT).contains(text);
     }
 
     private Config.Rule find(ItemStack stack) {

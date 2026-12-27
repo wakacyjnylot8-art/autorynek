@@ -16,14 +16,21 @@ public class Config {
         public double sellUnitPrice; // 0 = nie sprzedawaj
         public boolean buy = true, sell = true;
         public String itemId;
+        public String banned = "";           // zakazane teksty po przecinku
+        public int limit;                    // ile sztuk kupic, 0 = bez limitu
+        transient int done;
+        public String lore = "";             // wymagany tekst w opisie
     }
 
     public String openCommand = "ah";
     public String sellCommand = "wystaw %price%";
     public String marketTitle = "aukcje";      // fragment tytulu okna rynku
     public String confirmTitle = "potwierd";   // fragment tytulu okna potwierdzenia
+    public String cooldownText = "następny raz możesz";
+    public String webhook = "";
     public int confirmSlot = -1;               // -1 = serwer nie wymaga potwierdzenia
-    public int refreshSlot = 49;
+    public int nextPageSlot = 53;
+    public int pages = 3;                       // ile stron przejrzec przed odswiezeniem
     public int delayMs = 1000;
     public String priceRegex = "(?i)cena[^0-9]*([0-9][0-9 .,]*)\\s*(mld|tys|k|m)?";
     public List<Rule> rules = new ArrayList<>();

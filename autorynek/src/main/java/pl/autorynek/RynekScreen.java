@@ -14,7 +14,7 @@ import java.util.function.Consumer;
 public class RynekScreen extends Screen {
     static final int BG = 0xF00E1013, PANEL = 0xFF171A1F, HOVER = 0xFF22272E,
             ACCENT = 0xFF2DD4BF, WHITE = 0xFFFFFFFF, GRAY = 0xFF8A929E;
-    private static final String[] TABS = {"Przedmioty", "Ustawienia", "Historia"};
+    private static final String[] TABS = {"Przedmioty", "Ustawienia", "Historia", "Filtry"};
 
     private record Hit(int x, int y, int w, int h, Runnable action) {}
     private record Label(String text, int x, int y) {}
@@ -40,6 +40,12 @@ public class RynekScreen extends Screen {
             field("Limit kupna (za szt.)", num(selected.maxUnitPrice), 240, 80, s -> selected.maxUnitPrice = price(s));
             field("Cena sprzedazy (za szt.)", num(selected.sellUnitPrice), 240, 115, s -> selected.sellUnitPrice = price(s));
         }
+        if (tab == 3 && selected != null) {
+            field("Wymagany tekst w opisie", selected.lore, 100, 60, s -> selected.lore = s);
+            field("Zakazane (po przecinku)", selected.banned, 100, 100, s -> selected.banned = s);
+            field("Limit sztuk (0 = bez)", Integer.toString(selected.limit), 100, 140,
+                    s -> selected.limit = (int) price(s));
+        }
         if (tab == 1) {
             Config c = mod.config;
             field("Komenda rynku", c.openCommand, 100, 45, s -> c.openCommand = s);
@@ -47,6 +53,7 @@ public class RynekScreen extends Screen {
             field("Tytul okna rynku", c.marketTitle, 100, 115, s -> c.marketTitle = s);
             field("Opoznienie (ms, min. 500)", Integer.toString(c.delayMs), 100, 150,
                     s -> c.delayMs = (int) price(s));
+            field("Webhook Discord", c.webhook, 100, 185, s -> c.webhook = s);
         }
     }
 
@@ -64,7 +71,7 @@ public class RynekScreen extends Screen {
     private void field(String label, String value, int dx, int dy, Consumer<String> save) {
         labels.add(new Label(label, x + dx, y + dy));
         TextFieldWidget f = new TextFieldWidget(textRenderer, x + dx + 5, y + dy + 16, 140, 12, Text.literal(label));
-        f.setMaxLength(100);
+        f.setMaxLength(200);
         f.setDrawsBackground(false);
         f.setText(value);
         f.setChangedListener(save::accept);
@@ -109,10 +116,22 @@ public class RynekScreen extends Screen {
         }
         for (Label l : labels) g.drawText(textRenderer, l.text, l.x, l.y, GRAY, false);
 
+        if (tab == 2) {
+            button(g, "Reset statystyk", x + 98, y + 204, 92, false, mx, my, mod::resetStats);
+            button(g, "Kopiuj kod", x + 194, y + 204, 70, false, mx, my, mod::exportRules);
+            button(g, "Wklej kod", x + 268, y + 204, 66, false, mx, my, () -> {
+                mod.importRules();
+                selected = null;
+            });
+        }
         if (tab == 0) items(g, mx, my);
+        if (tab == 3) {
+            g.drawText(textRenderer, selected == null ? "Najpierw wybierz przedmiot w Przedmiotach" : selected.name,
+                    x + 100, y + 40, ACCENT, false);
+        }
         if (tab == 2) {
             if (mod.history.isEmpty()) g.drawText(textRenderer, "Brak wpisow", x + 100, y + 40, GRAY, false);
-            for (int i = 0; i < Math.min(14, mod.history.size()); i++) {
+            for (int i = 0; i < Math.min(12, mod.history.size()); i++) {
                 g.drawText(textRenderer, mod.history.get(i), x + 100, y + 38 + i * 13, WHITE, false);
             }
         }
@@ -139,8 +158,8 @@ public class RynekScreen extends Screen {
         }
         if (selected == null) return;
         Config.Rule r = selected;
-        button(g, "Kupowanie: " + (r.buy ? "TAK" : "NIE"), x + 240, y + 150, 150, r.buy, mx, my, () -> r.buy = !r.buy);
-        button(g, "Sprzedawanie: " + (r.sell ? "TAK" : "NIE"), x + 240, y + 172, 150, r.sell, mx, my, () -> r.sell = !r.sell);
+        button(g, "Kupno: " + (r.buy ? "TAK" : "NIE"), x + 240, y + 150, 73, r.buy, mx, my, () -> r.buy = !r.buy);
+        button(g, "Sprz.: " + (r.sell ? "TAK" : "NIE"), x + 317, y + 150, 73, r.sell, mx, my, () -> r.sell = !r.sell);
         button(g, "Usun", x + 345, y + 204, 45, false, mx, my, () -> {
             rules.remove(r);
             selected = null;
