@@ -31,6 +31,11 @@ public class AutoRynek implements ClientModInitializer {
     private long next;
     private int sellSlot = -1;
     private int page = 1;
+    private record Pending(Config.Rule rule, ItemStack stack, double price, long at) {}
+    private Pending pending;
+    private boolean reopen;
+    private long lastRefresh;
+    private long openedAt;
     private final java.util.Map<String, Long> recent = new java.util.HashMap<>();
 
     @Override
@@ -84,6 +89,8 @@ public class AutoRynek implements ClientModInitializer {
         next = System.currentTimeMillis() + 500;
         sellSlot = -1;
         page = 1;
+        pending = null;
+        reopen = false;
         if (m == Mode.BUY) config.rules.forEach(r -> r.done = 0);
         say("Tryb: " + m);
         return 1;
@@ -122,7 +129,7 @@ public class AutoRynek implements ClientModInitializer {
         String[] lines = {
             "AUTORYNEK  " + (mode == Mode.BUY ? "kupuje" : "sprzedaje"),
             String.format("Czas: %02d:%02d:%02d", s / 3600, s / 60 % 60, s % 60),
-            "Proby kupna: " + bought,
+            "Zakupy: " + bought,
             "Wydane (szac.): " + Math.round(spent),
             "Ostatni: " + (history.isEmpty() ? "-" : history.get(0).substring(history.get(0).indexOf("  ") + 2))
         };
@@ -138,13 +145,21 @@ public class AutoRynek implements ClientModInitializer {
 
     private void tick(MinecraftClient mc) {
         if (mode == Mode.OFF || mc.player == null || System.currentTimeMillis() < next) return;
-        next = System.currentTimeMillis() + Math.max(500, config.delayMs);
+        // skanowanie nie wysyla pakietow, wiec moze byc czeste
+        next = System.currentTimeMillis() + (mode == Mode.BUY ? 150 : Math.max(500, config.delayMs));
         if (mode == Mode.BUY) buy(mc); else sell(mc);
     }
 
     private void buy(MinecraftClient mc) {
+        long now = System.currentTimeMillis();
+        boolean canRefresh = now - lastRefresh >= Math.max(500, config.delayMs);
         if (mc.currentScreen == null) {
-            mc.player.networkHandler.sendChatCommand(config.openCommand);
+            reopen = false;
+            if (canRefresh) {
+                lastRefresh = now;
+                openedAt = now;
+                mc.player.networkHandler.sendChatCommand(config.openCommand);
+            }
             return;
         }
         if (!(mc.currentScreen instanceof GenericContainerScreen screen)) return;
@@ -152,55 +167,86 @@ public class AutoRynek implements ClientModInitializer {
         var handler = screen.getScreenHandler();
         int size = handler.getRows() * 9;
 
-        if (config.confirmSlot >= 0 && title.contains(config.confirmTitle.toLowerCase(Locale.ROOT))) {
-            if (config.confirmSlot < size) click(mc, handler.syncId, config.confirmSlot);
+        if (reopen) { // po zakupie zamknij i wejdz na rynek od nowa
+            reopen = false;
+            mc.player.closeHandledScreen();
             return;
         }
-        // nigdy nie klikaj w zwyklych skrzyniach
+
+        int ok = button(handler, 0, size, "potwierd");
+        if (ok >= 0 && hasLore(mc, handler.getSlot(ok).getStack(), "aby kupi")) {
+            if (pending != null) confirm(mc, handler, size, ok);
+            return;
+        }
+        if (pending != null) {
+            if (now - pending.at() < 3000) return; // czekaj na okno potwierdzenia
+            pending = null;
+        }
+
         boolean market = title.contains(config.marketTitle.toLowerCase(Locale.ROOT))
                 || (size == 54 && (named(handler.getSlot(53).getStack(), "następna strona")
                 || named(handler.getSlot(8).getStack(), "twoje przedmioty")
                 || named(handler.getSlot(17).getStack(), "sortowanie")));
         if (!market) return;
 
-        // na drugiej stronie tylko wroc na pierwsza
-        int back = button(handler, size, "poprzednia");
-        if (back >= 0) {
-            click(mc, handler.syncId, back);
+        if (now - openedAt >= Math.max(3000, config.reopenMs)) {
+            mc.player.closeHandledScreen(); // w nastepnym kroku otworzy rynek od nowa
             return;
         }
 
-        // przedmioty: 4 gorne rzedy, kolumny 1-7
-        for (int i = 0; i < Math.min(36, size); i++) {
-            if (i % 9 >= 7) continue;
-            ItemStack stack = handler.getSlot(i).getStack();
-            Config.Rule rule = find(stack);
-            if (rule == null || !rule.buy || !hasLore(mc, stack, rule.lore)) continue;
-            if (isBanned(mc, stack, rule.banned)) continue;
-            if (rule.limit > 0 && rule.done + stack.getCount() > rule.limit) continue;
-            double price = price(mc, stack);
-            if (price > 0 && price / stack.getCount() <= rule.maxUnitPrice) {
+        int back = button(handler, size - 9, size, "poprzednia");
+        if (back < 0) {
+            for (int i = 0; i < Math.min(36, size); i++) {
+                if (i % 9 >= 7) continue;
+                ItemStack stack = handler.getSlot(i).getStack();
+                Config.Rule rule = find(stack);
+                if (rule == null || !rule.buy || !hasLore(mc, stack, rule.lore)) continue;
+                if (isBanned(mc, stack, rule.banned)) continue;
+                if (rule.limit > 0 && rule.done + stack.getCount() > rule.limit) continue;
+                double price = price(mc, stack);
+                if (price <= 0 || price / stack.getCount() > rule.maxUnitPrice) continue;
                 String offer = rule.name + "|" + stack.getCount() + "|" + price;
-                if (System.currentTimeMillis() - recent.getOrDefault(offer, 0L) < 5000) continue;
-                recent.put(offer, System.currentTimeMillis());
-                rule.done += stack.getCount();
-                say("Kupuje " + rule.name + " x" + stack.getCount() + " za " + price);
+                if (now - recent.getOrDefault(offer, 0L) < 5000) continue;
+                recent.put(offer, now);
+                pending = new Pending(rule, stack.copy(), price, now);
                 click(mc, handler.syncId, i);
-                bought++;
-                spent += price;
-                webhook("Proba kupna: " + rule.name + " x" + stack.getCount() + " za " + Math.round(price));
-                history.add(0, java.time.LocalTime.now().withNano(0) + "  " + rule.name + " x" + stack.getCount() + "  " + Math.round(price));
                 return;
             }
         }
-        int forward = button(handler, size, "następna");
-        if (forward >= 0) click(mc, handler.syncId, forward);
-        else mc.player.closeHandledScreen(); // jedna strona: otworz rynek od nowa
+        if (!canRefresh) return;
+        lastRefresh = now;
+        int target = back >= 0 ? back : button(handler, size - 9, size, "następna");
+        if (target >= 0) click(mc, handler.syncId, target);
+        else mc.player.closeHandledScreen();
+    }
+
+    private void confirm(MinecraftClient mc, net.minecraft.screen.GenericContainerScreenHandler handler, int size, int ok) {
+        Pending p = pending;
+        pending = null;
+        reopen = true;
+        next = System.currentTimeMillis() + 600;
+        double shown = price(mc, handler.getSlot(ok).getStack());
+        boolean sameItem = false;
+        for (int i = 0; i < size; i++) {
+            if (handler.getSlot(i).getStack().getItem() == p.stack().getItem()) sameItem = true;
+        }
+        if (!sameItem || shown <= 0 || shown > p.price() * 1.001) {
+            say("Inna cena lub przedmiot, nie potwierdzam");
+            return;
+        }
+        click(mc, handler.syncId, ok);
+        int count = p.stack().getCount();
+        bought++;
+        spent += shown;
+        p.rule().done += count;
+        history.add(0, java.time.LocalTime.now().withNano(0) + "  " + p.rule().name + " x" + count + "  " + Math.round(shown));
+        say("Potwierdzam " + p.rule().name + " x" + count + " za " + Math.round(shown));
+        webhook("Zakup: " + p.rule().name + " x" + count + " za " + Math.round(shown));
     }
 
     // szuka przycisku po nazwie w dolnym rzedzie okna rynku
-    private static int button(net.minecraft.screen.GenericContainerScreenHandler handler, int size, String text) {
-        for (int i = size - 9; i < size; i++) {
+    private static int button(net.minecraft.screen.GenericContainerScreenHandler handler, int from, int size, String text) {
+        for (int i = from; i < size; i++) {
             if (named(handler.getSlot(i).getStack(), text)) return i;
         }
         return -1;

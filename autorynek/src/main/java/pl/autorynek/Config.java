@@ -32,6 +32,7 @@ public class Config {
     public int nextPageSlot = 53;
     public int pages = 3;                       // ile stron przejrzec przed odswiezeniem
     public int delayMs = 1000;
+    public int reopenMs = 9000;               // co ile wyjsc z rynku i wejsc od nowa
     public String priceRegex = "(?i)cena[^0-9]*([0-9][0-9 .,]*)\\s*(mld|tys|k|m)?";
     public List<Rule> rules = new ArrayList<>();
 
